@@ -1,0 +1,527 @@
+import { createPoseDetector, MockDetector } from './detector.js';
+import { hitTest, poseGeometry, ZONE_MULT } from './hitTest.js';
+import { WEAPONS, WEAPON_ORDER, rangeFactor } from './weapons.js';
+import { Effects } from './effects.js';
+import { Sfx } from './audio.js';
+import { drawGun } from './gun.js';
+import { Net, randomRoomCode } from './net.js';
+
+const params = new URLSearchParams(location.search);
+const MOCK = params.has('mock'); // synthetic people, no camera (desktop testing)
+const SHOW_ZONES = params.has('debug'); // draw hit zones over detected people
+
+const $ = (id) => document.getElementById(id);
+const video = $('cam');
+const canvas = $('view');
+const ctx = canvas.getContext('2d');
+const fx = new Effects();
+const sfx = new Sfx();
+const net = new Net();
+
+const MAX_HP = 100;
+const ZONE_RANK = { head: 3, torso: 2, limb: 1 };
+
+const S = {
+  running: false, mode: null, room: null, peer: false,
+  hp: MAX_HP, oppHp: MAX_HP, over: false,
+  weapon: 'pistol', ammo: {}, reloadUntil: 0, reloadKey: null,
+  lastShot: {}, firing: false, scoped: false, muzzle: null,
+  hits: 0, damage: 0, lastBeat: 0,
+};
+let detector = null;
+let rawPoses = [];
+let screenPoses = [];
+let wakeLock = null;
+let W = 0, H = 0, DPR = 1;
+
+// ---------------- Layout ----------------
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  document.body.classList.toggle('landscape', W > H);
+}
+// Phones (iOS especially) can report stale sizes right after rotating, so re-check a few times.
+function onRotate() {
+  resize();
+  for (const ms of [100, 300, 700]) setTimeout(resize, ms);
+}
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', onRotate);
+screen.orientation?.addEventListener?.('change', onRotate);
+window.visualViewport?.addEventListener('resize', resize);
+resize();
+
+/** Mapping from source-frame normalized coords to screen (object-fit: cover, plus scope zoom). */
+function view() {
+  const { w: vw, h: vh } = detector ? detector.frameSize : { w: 1280, h: 720 };
+  const zoom = S.scoped ? WEAPONS[S.weapon].zoom : 1;
+  const scale = Math.max(W / vw, H / vh) * zoom;
+  return { vw, vh, scale, ox: W / 2 - (vw * scale) / 2, oy: H / 2 - (vh * scale) / 2 };
+}
+const toScreen = (v) => (lm) => ({ x: v.ox + lm.x * v.vw * v.scale, y: v.oy + lm.y * v.vh * v.scale, v: lm.visibility ?? 1 });
+
+// ---------------- HUD ----------------
+const weaponsEl = $('weapons');
+for (const key of WEAPON_ORDER) {
+  const w = WEAPONS[key];
+  const b = document.createElement('button');
+  b.className = 'wbtn'; b.dataset.w = key;
+  b.innerHTML = `<span class="ico">${w.icon}</span><span class="nm">${w.name.toUpperCase()}</span>`;
+  b.addEventListener('pointerdown', (e) => { e.preventDefault(); selectWeapon(key); });
+  weaponsEl.appendChild(b);
+}
+
+let toastTimer = 0;
+let resultTimer = 0;
+function toast(text, ms = 2500) {
+  const el = $('toast');
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  if (ms) toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+}
+
+function updateHud() {
+  const myFrac = S.hp / MAX_HP;
+  $('myHp').style.width = `${myFrac * 100}%`;
+  $('myHp').classList.toggle('low', myFrac <= 0.3);
+  $('myHpText').textContent = Math.ceil(S.hp);
+  $('oppHp').style.width = `${(S.oppHp / MAX_HP) * 100}%`;
+  $('oppHpText').textContent = Math.ceil(S.oppHp);
+
+  const room = S.mode === 'room';
+  document.querySelector('.hp.me').classList.toggle('hidden', !room);
+  $('oppWrap').classList.toggle('hidden', !room || !S.peer);
+  $('roomBadge').classList.toggle('hidden', !room);
+  if (room) $('roomBadge').innerHTML = `ROOM <b>${S.room}</b>${S.peer ? '' : ' · waiting…'}`;
+  $('score').classList.toggle('hidden', room);
+  if (!room) $('score').textContent = `HITS ${S.hits} · DMG ${S.damage}`;
+
+  const w = WEAPONS[S.weapon];
+  const ammo = $('ammo');
+  ammo.className = '';
+  if (S.reloadUntil) { ammo.classList.add('reloading'); ammo.textContent = 'RELOADING…'; }
+  else {
+    ammo.innerHTML = `${S.ammo[S.weapon]}<small> / ${w.mag}</small>`;
+    if (S.ammo[S.weapon] === 0) ammo.classList.add('empty');
+  }
+  for (const b of weaponsEl.children) b.classList.toggle('active', b.dataset.w === S.weapon);
+  $('scopeBtn').classList.toggle('hidden', !w.zoom || w.zoom === 1);
+  $('scopeBtn').classList.toggle('active', S.scoped);
+}
+
+// ---------------- Weapons ----------------
+function selectWeapon(key) {
+  if (!WEAPONS[key] || key === S.weapon) return;
+  S.weapon = key;
+  S.reloadUntil = 0;
+  S.scoped = false;
+  sfx.click();
+  updateHud();
+}
+
+function startReload() {
+  const w = WEAPONS[S.weapon];
+  if (S.reloadUntil || S.ammo[S.weapon] === w.mag || !S.running) return;
+  S.reloadKey = S.weapon;
+  S.reloadUntil = performance.now() + w.reload;
+  S.scoped = false;
+  sfx.reload();
+  updateHud();
+}
+
+function vibrate(p) {
+  try { navigator.vibrate?.(p); } catch { /* unsupported */ }
+}
+
+function tryFire(now) {
+  if (!S.running || S.over || S.hp <= 0) return;
+  const w = WEAPONS[S.weapon];
+  if (S.reloadUntil) return;
+  if (now - (S.lastShot[S.weapon] || 0) < w.rate) return;
+  if (S.ammo[S.weapon] <= 0) {
+    S.lastShot[S.weapon] = now;
+    sfx.click();
+    startReload();
+    return;
+  }
+  S.lastShot[S.weapon] = now;
+  S.ammo[S.weapon]--;
+  sfx.shot(S.weapon);
+  vibrate(w.vib);
+
+  const cx = W / 2, cy = H / 2, base = Math.min(W, H);
+  const zoom = S.scoped ? w.zoom : 1;
+  screenPoses = rawPoses.map((p) => p.map(toScreen(view()))); // match the current zoom
+  const spread = (S.scoped && w.scopedSpread !== undefined ? w.scopedSpread : w.spread) * base;
+  let total = 0, bestZone = null;
+  for (let i = 0; i < w.pellets; i++) {
+    const a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
+    const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+    const hit = hitTest(screenPoses, x, y);
+    if (!hit) continue;
+    const sizeFrac = hit.size / zoom / base; // apparent body size without scope zoom
+    total += w.dmg * ZONE_MULT[hit.zone] * rangeFactor(w, sizeFrac);
+    if (!bestZone || ZONE_RANK[hit.zone] > ZONE_RANK[bestZone]) bestZone = hit.zone;
+    const amount = w.pellets > 1 ? 0.45 : hit.zone === 'head' ? 1.6 : 1;
+    fx.blood(x, y, amount, Math.max(0.5, Math.min(1.6, sizeFrac * 4 * zoom)));
+  }
+  fx.fire(w.recoil, S.muzzle || { x: W * 0.75, y: H }, { x: cx, y: cy });
+
+  if (total > 0) {
+    total = Math.round(total);
+    const head = bestZone === 'head';
+    fx.hitmarker(head);
+    fx.damageNumber(cx, cy, total, head);
+    sfx.hit(head);
+    registerHit(total, bestZone);
+  }
+  if (S.ammo[S.weapon] === 0) setTimeout(startReload, 250);
+  updateHud();
+}
+
+function registerHit(dmg, zone) {
+  S.hits++;
+  S.damage += dmg;
+  // v1: any person on camera counts as the opponent.
+  if (S.mode === 'room' && S.peer && !S.over) net.send({ type: 'hit', dmg, zone });
+}
+
+// ---------------- Rounds ----------------
+function resetRound() {
+  S.hp = MAX_HP; S.oppHp = MAX_HP; S.over = false;
+  for (const k of WEAPON_ORDER) S.ammo[k] = WEAPONS[k].mag;
+  S.reloadUntil = 0; S.scoped = false; S.hits = 0; S.damage = 0;
+  fx.clearVictim();
+  clearTimeout(resultTimer);
+  $('result').classList.add('hidden');
+  updateHud();
+}
+
+function showResult(won) {
+  S.firing = false;
+  $('resultTitle').textContent = won ? 'VICTORY' : 'ELIMINATED';
+  $('resultTitle').style.color = won ? '#ffcc33' : '#ff3b30';
+  $('resultSub').textContent = won ? 'Your opponent is down.' : 'You got tagged. Run it back?';
+  $('rematchBtn').classList.toggle('hidden', !S.peer);
+  clearTimeout(resultTimer);
+  resultTimer = setTimeout(() => $('result').classList.remove('hidden'), won ? 400 : 900);
+  if (won) sfx.win(); else sfx.lose();
+}
+
+// ---------------- Network ----------------
+net
+  .on('joined', (m) => {
+    S.peer = m.peers > 0;
+    if (S.peer) { net.send({ type: 'hp', hp: S.hp }); toast('Opponent connected — FIGHT!'); }
+    else toast(`Room ${S.room} created. Friend joins with this code.`, 6000);
+    updateHud();
+  })
+  .on('peer-joined', () => {
+    S.peer = true;
+    resetRound();
+    net.send({ type: 'hp', hp: S.hp });
+    toast('Opponent joined — FIGHT!');
+  })
+  .on('peer-left', () => { S.peer = false; toast('Opponent left'); updateHud(); })
+  .on('full', () => { backToMenu('That room is full (1v1 only).'); })
+  .on('error', (m) => backToMenu(m.message || 'Server error'))
+  .on('hit', (m) => {
+    if (S.over || S.hp <= 0 || !S.running) return;
+    const dmg = Math.max(0, Math.min(200, Number(m.dmg) || 0));
+    S.hp = Math.max(0, S.hp - dmg);
+    fx.hurt(dmg);
+    sfx.hurt();
+    vibrate([60, 30, 90]);
+    net.send({ type: 'hp', hp: S.hp });
+    updateHud();
+    if (S.hp <= 0) {
+      S.over = true;
+      net.send({ type: 'dead' });
+      showResult(false);
+    }
+  })
+  .on('hp', (m) => { S.oppHp = Math.max(0, Math.min(MAX_HP, Number(m.hp) || 0)); updateHud(); })
+  .on('dead', () => { if (S.over) return; S.oppHp = 0; S.over = true; updateHud(); showResult(true); })
+  .on('rematch', () => { resetRound(); toast('Rematch!'); })
+  .on('disconnected', () => { if (S.running && S.mode === 'room') { S.peer = false; toast('Disconnected from server', 0); updateHud(); } })
+  .on('net-error', () => { if (S.running && S.mode === 'room') toast('Connection problem', 0); });
+
+// ---------------- Rendering ----------------
+function drawMockScene(v) {
+  const g = ctx.createLinearGradient(0, v.oy, 0, v.oy + v.vh * v.scale);
+  g.addColorStop(0, '#4b5563'); g.addColorStop(0.62, '#374151'); g.addColorStop(0.62, '#6b5b4b'); g.addColorStop(1, '#3f362d');
+  ctx.fillStyle = g;
+  ctx.fillRect(v.ox, v.oy, v.vw * v.scale, v.vh * v.scale);
+  const shirts = ['#2563eb', '#16a34a', '#9333ea', '#ea580c'];
+  screenPoses.forEach((p, i) => {
+    const geo = poseGeometry(p);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#1f2937';
+    ctx.lineWidth = geo.limbR * 1.5;
+    for (const [a, b] of [[23, 25], [25, 27], [24, 26], [26, 28]]) {
+      ctx.beginPath(); ctx.moveTo(p[a].x, p[a].y); ctx.lineTo(p[b].x, p[b].y); ctx.stroke();
+    }
+    ctx.fillStyle = shirts[i % shirts.length];
+    ctx.beginPath();
+    for (const k of [11, 12, 24, 23]) ctx.lineTo(p[k].x, p[k].y);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = shirts[i % shirts.length];
+    ctx.lineWidth = geo.limbR * 1.3;
+    ctx.stroke();
+    for (const [a, b] of [[11, 13], [13, 15], [12, 14], [14, 16]]) {
+      ctx.beginPath(); ctx.moveTo(p[a].x, p[a].y); ctx.lineTo(p[b].x, p[b].y); ctx.stroke();
+    }
+    if (geo.head) {
+      ctx.fillStyle = '#d6a77a';
+      ctx.beginPath(); ctx.arc(geo.head.x, geo.head.y, geo.head.r * 0.9, 0, Math.PI * 2); ctx.fill();
+    }
+  });
+}
+
+function drawZones() {
+  ctx.lineWidth = 2;
+  for (const p of screenPoses) {
+    const g = poseGeometry(p);
+    ctx.strokeStyle = 'rgba(255,60,60,0.9)';
+    if (g.head) { ctx.beginPath(); ctx.arc(g.head.x, g.head.y, g.head.r * 1.1, 0, Math.PI * 2); ctx.stroke(); }
+    ctx.strokeStyle = 'rgba(255,220,60,0.9)';
+    if (g.torso) { ctx.beginPath(); for (const q of g.torso) ctx.lineTo(q.x, q.y); ctx.closePath(); ctx.stroke(); }
+    ctx.strokeStyle = 'rgba(80,200,255,0.7)';
+    for (const [a, b] of [[11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 26], [26, 28]]) {
+      if (p[a].v < 0.45 || p[b].v < 0.45) continue;
+      ctx.beginPath(); ctx.moveTo(p[a].x, p[a].y); ctx.lineTo(p[b].x, p[b].y); ctx.stroke();
+    }
+  }
+}
+
+function drawCrosshair(onTarget) {
+  const cx = W / 2, cy = H / 2, w = WEAPONS[S.weapon];
+  const spread = Math.max(10, w.spread * Math.min(W, H));
+  ctx.strokeStyle = onTarget ? '#ff3b30' : 'rgba(255,255,255,0.95)';
+  ctx.fillStyle = ctx.strokeStyle;
+  ctx.lineWidth = 2.5;
+  ctx.shadowColor = 'rgba(0,0,0,0.8)'; ctx.shadowBlur = 3;
+  const gap = spread * 0.6 + 4, len = 12;
+  ctx.beginPath();
+  ctx.moveTo(cx - gap - len, cy); ctx.lineTo(cx - gap, cy);
+  ctx.moveTo(cx + gap, cy); ctx.lineTo(cx + gap + len, cy);
+  ctx.moveTo(cx, cy - gap - len); ctx.lineTo(cx, cy - gap);
+  ctx.moveTo(cx, cy + gap); ctx.lineTo(cx, cy + gap + len);
+  ctx.stroke();
+  if (w.pellets > 1) { ctx.beginPath(); ctx.arc(cx, cy, spread, 0, Math.PI * 2); ctx.lineWidth = 1.5; ctx.stroke(); }
+  ctx.beginPath(); ctx.arc(cx, cy, 2.5, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+}
+
+function drawScope(onTarget) {
+  const cx = W / 2, cy = H / 2, r = Math.min(W, H) * 0.46;
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.rect(0, 0, W, H);
+  ctx.arc(cx, cy, r, 0, Math.PI * 2, true);
+  ctx.fill('evenodd');
+  const g = ctx.createRadialGradient(cx, cy, r * 0.8, cx, cy, r);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.85)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = onTarget ? '#ff3b30' : '#111';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy);
+  ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r);
+  ctx.stroke();
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(cx - r, cy); ctx.lineTo(cx - r * 0.35, cy);
+  ctx.moveTo(cx + r * 0.35, cy); ctx.lineTo(cx + r, cy);
+  ctx.moveTo(cx, cy + r * 0.35); ctx.lineTo(cx, cy + r);
+  ctx.stroke();
+  for (let i = 1; i <= 4; i++) {
+    const d = (r * 0.3 * i) / 4;
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.fillRect(cx - d - 1.5, cy - 1.5, 3, 3); ctx.fillRect(cx + d - 1.5, cy - 1.5, 3, 3);
+    ctx.fillRect(cx - 1.5, cy + d - 1.5, 3, 3);
+  }
+}
+
+let lastT = performance.now();
+function frame(now) {
+  if (!S.running) return;
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - lastT) / 1000);
+  lastT = now;
+
+  const v = view();
+  rawPoses = detector.detect() || [];
+  screenPoses = rawPoses.map((p) => p.map(toScreen(v)));
+  fx.update(dt);
+
+  if (S.reloadUntil && now >= S.reloadUntil) {
+    S.ammo[S.reloadKey] = WEAPONS[S.reloadKey].mag;
+    S.reloadUntil = 0;
+    sfx.reloadDone();
+    updateHud();
+  }
+  if (S.firing && WEAPONS[S.weapon].auto) tryFire(now);
+  if (S.mode === 'room' && S.hp > 0 && S.hp <= 30 && now - S.lastBeat > 1100) { S.lastBeat = now; sfx.heartbeat(); }
+
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  const sh = fx.shakeOffset();
+  ctx.save();
+  ctx.translate(sh.x, sh.y);
+  if (MOCK) drawMockScene(v);
+  else if (video.readyState >= 2) ctx.drawImage(video, v.ox, v.oy, v.vw * v.scale, v.vh * v.scale);
+  if (SHOW_ZONES) drawZones();
+  fx.drawWorld(ctx);
+  ctx.restore();
+
+  const onTarget = !!hitTest(screenPoses, W / 2, H / 2);
+  if (S.scoped) {
+    drawScope(onTarget);
+  } else {
+    S.muzzle = drawGun(ctx, S.weapon, W, H, fx.recoil, !!S.reloadUntil);
+    fx.drawMuzzle(ctx, S.muzzle);
+    drawCrosshair(onTarget);
+  }
+  fx.drawHitmarker(ctx, W / 2, H / 2);
+  fx.drawTexts(ctx);
+  if (S.mode === 'room') fx.drawVictim(ctx, W, H, S.hp / MAX_HP, now / 1000);
+  if (S.hp <= 0) { ctx.fillStyle = 'rgba(40,0,0,0.55)'; ctx.fillRect(0, 0, W, H); }
+}
+
+// ---------------- Start / stop ----------------
+function showScreen(id) {
+  for (const s of ['menu', 'loading', 'result']) $(s).classList.toggle('hidden', s !== id);
+}
+
+async function acquireWakeLock() {
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S.running) acquireWakeLock();
+});
+
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error(window.isSecureContext
+      ? 'This browser cannot use the camera.'
+      : 'The camera needs a secure link. Open the https:// address shown by the server.');
+  }
+  if (video.srcObject) return;
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+  });
+  video.srcObject = stream;
+  await video.play();
+}
+
+async function start(mode, room = null, host = false) {
+  sfx.unlock(); // must happen inside the tap
+  try { document.documentElement.requestFullscreen?.({ navigationUI: 'hide' })?.catch(() => {}); } catch { /* iOS */ }
+  showScreen('loading');
+  $('loadingText').textContent = MOCK ? 'Loading test scene…' : 'Starting camera…';
+  try {
+    if (MOCK) {
+      detector ||= new MockDetector();
+    } else {
+      await startCamera();
+      detector ||= await createPoseDetector(video, (t) => { if (t) $('loadingText').textContent = t; });
+    }
+  } catch (e) {
+    console.error(e);
+    const msg = e && e.name === 'NotAllowedError'
+      ? 'Camera permission was blocked. Allow it in your browser settings and try again.'
+      : (e && e.message) || 'Could not start.';
+    backToMenu(msg);
+    return;
+  }
+  acquireWakeLock();
+  S.mode = mode; S.room = room; S.peer = false;
+  resetRound();
+  showScreen(null);
+  $('hud').classList.remove('hidden');
+  S.running = true;
+  lastT = performance.now();
+  requestAnimationFrame(frame);
+  if (mode === 'room') net.connect(room, { host });
+  else toast('Practice: shoot anyone on camera', 3000);
+}
+
+function backToMenu(msg = '') {
+  S.running = false;
+  S.firing = false;
+  net.close();
+  try { wakeLock?.release(); } catch { /* ignore */ }
+  $('hud').classList.add('hidden');
+  $('menuMsg').textContent = msg;
+  showScreen('menu');
+}
+
+// ---------------- Input ----------------
+$('practiceBtn').addEventListener('click', () => start('solo'));
+$('createBtn').addEventListener('click', () => start('room', randomRoomCode(), true));
+$('joinBtn').addEventListener('click', () => {
+  const code = $('codeInput').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length < 4) { $('menuMsg').textContent = 'Enter the 4-letter room code.'; return; }
+  start('room', code, false);
+});
+$('codeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('joinBtn').click(); });
+$('rematchBtn').addEventListener('click', () => { net.send({ type: 'rematch' }); resetRound(); });
+$('leaveBtn').addEventListener('click', () => backToMenu());
+$('exitBtn').addEventListener('click', () => backToMenu());
+$('reloadBtn').addEventListener('pointerdown', (e) => { e.preventDefault(); startReload(); });
+$('scopeBtn').addEventListener('pointerdown', (e) => { e.preventDefault(); toggleScope(); });
+
+function toggleScope() {
+  const w = WEAPONS[S.weapon];
+  if (!w.zoom || w.zoom === 1 || S.reloadUntil) return;
+  S.scoped = !S.scoped;
+  updateHud();
+}
+
+function setFiring(on) {
+  S.firing = on;
+  $('fireBtn').classList.toggle('pressed', on);
+  if (on) tryFire(performance.now());
+}
+const fireBtn = $('fireBtn');
+fireBtn.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  fireBtn.setPointerCapture?.(e.pointerId);
+  setFiring(true);
+});
+for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) fireBtn.addEventListener(ev, () => setFiring(false));
+
+// Tapping/clicking the camera view also fires.
+canvas.addEventListener('pointerdown', (e) => {
+  if (!S.running) return;
+  e.preventDefault();
+  if (e.button === 2) { toggleScope(); return; }
+  canvas.setPointerCapture?.(e.pointerId);
+  setFiring(true);
+});
+canvas.addEventListener('pointerup', () => setFiring(false));
+canvas.addEventListener('pointercancel', () => setFiring(false));
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+window.addEventListener('keydown', (e) => {
+  if (!S.running || e.target === $('codeInput')) return;
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) setFiring(true); }
+  else if (/^Digit[1-4]$/.test(e.code)) selectWeapon(WEAPON_ORDER[Number(e.code.slice(5)) - 1]);
+  else if (e.code === 'KeyR') startReload();
+  else if (e.code === 'KeyZ') toggleScope();
+});
+window.addEventListener('keyup', (e) => { if (e.code === 'Space') setFiring(false); });
+
+// Prefill a room code from ?room=XXXX
+const preRoom = (params.get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+if (preRoom) $('codeInput').value = preRoom;
+
+// Test hooks (desktop debugging only).
+window.__game = { S, fx, get poses() { return screenPoses; }, tryFire, selectWeapon };

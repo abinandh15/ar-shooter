@@ -1,0 +1,14 @@
+{
+  "name": "ar-shooter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AR phone-vs-phone shooting web game",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "selfsigned": "^5.5.0",
+    "ws": "^8.23.2"
+  }
+}

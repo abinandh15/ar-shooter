@@ -1,0 +1,144 @@
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden; background: #000; color: #fff;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  user-select: none; -webkit-user-select: none; touch-action: none; overscroll-behavior: none;
+}
+.hidden { display: none !important; }
+
+#cam { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+button { font: inherit; color: inherit; cursor: pointer; touch-action: none; }
+
+/* ---------- Screens ---------- */
+.screen {
+  position: fixed; inset: 0; z-index: 10;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  padding: 24px; text-align: center;
+  background: radial-gradient(ellipse at top, #3a0b0b 0%, #120404 55%, #000 100%);
+}
+#result { background: rgba(0, 0, 0, 0.72); backdrop-filter: blur(3px); }
+h1 { margin: 0 0 4px; font-size: clamp(40px, 12vw, 72px); font-weight: 900; letter-spacing: 2px; line-height: 1; }
+h1 span { color: #ff3b30; margin-left: 6px; }
+h2 { margin: 0; font-size: clamp(44px, 13vw, 84px); font-weight: 900; letter-spacing: 3px; }
+.tag { margin: 0 0 18px; opacity: 0.75; }
+.hint { opacity: 0.55; font-size: 13px; max-width: 320px; margin-top: 18px; }
+.msg { color: #ff8a80; min-height: 1.2em; margin: 0; max-width: 340px; }
+
+.big {
+  width: min(320px, 86vw); padding: 15px 18px; border-radius: 14px; font-size: 18px; font-weight: 700;
+  border: 2px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.08);
+}
+.big.primary { background: linear-gradient(180deg, #ff4b3e, #c81e14); border-color: #ff6a5f; }
+.big.ghost { background: transparent; }
+.big:active { transform: scale(0.97); }
+.join { display: flex; gap: 8px; width: min(320px, 86vw); }
+.join input {
+  flex: 1; min-width: 0; padding: 14px; border-radius: 14px; border: 2px solid rgba(255,255,255,0.18);
+  background: rgba(0,0,0,0.4); color: #fff; font-size: 20px; font-weight: 800; letter-spacing: 4px;
+  text-align: center; text-transform: uppercase; user-select: text; -webkit-user-select: text;
+}
+.join .big { width: auto; }
+
+.spinner {
+  width: 48px; height: 48px; border-radius: 50%;
+  border: 4px solid rgba(255,255,255,0.15); border-top-color: #ff3b30; animation: spin 0.9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- HUD ---------- */
+#hud { position: fixed; inset: 0; z-index: 5; pointer-events: none; }
+#hud button { pointer-events: auto; }
+
+#topbar {
+  position: absolute; left: 10px; right: 10px; top: calc(env(safe-area-inset-top, 0px) + 10px);
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+}
+.hp { display: flex; align-items: center; gap: 6px; text-shadow: 0 1px 2px #000; }
+.hp .label { font-size: 11px; font-weight: 800; letter-spacing: 1px; opacity: 0.85; }
+.hp .num { font-weight: 900; font-size: 15px; min-width: 28px; text-align: center; }
+.bar { width: min(28vw, 200px); height: 12px; border-radius: 6px; background: rgba(0,0,0,0.5); border: 1px solid rgba(255,255,255,0.35); overflow: hidden; }
+.fill { height: 100%; width: 100%; background: linear-gradient(90deg, #2ecc71, #7dff9c); transition: width 0.15s; }
+.opp .fill { background: linear-gradient(90deg, #ff6a5f, #ff2d20); margin-left: auto; }
+.opp .bar { display: flex; }
+.fill.low { background: linear-gradient(90deg, #ff2d20, #ff8a3d); }
+
+#center-top { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+#roomBadge, #score {
+  background: rgba(0,0,0,0.5); padding: 4px 10px; border-radius: 10px; font-size: 13px; font-weight: 700;
+}
+#roomBadge b { letter-spacing: 2px; color: #ffcc33; }
+
+#toast {
+  position: absolute; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 64px); transform: translateX(-50%);
+  background: rgba(0,0,0,0.6); padding: 8px 14px; border-radius: 12px; font-weight: 700; font-size: 14px;
+  opacity: 0; transition: opacity 0.25s; white-space: nowrap; max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
+}
+#toast.show { opacity: 1; }
+
+#weapons {
+  position: absolute; left: calc(env(safe-area-inset-left, 0px) + 12px); bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.wbtn {
+  pointer-events: auto; width: 62px; height: 54px; border-radius: 12px;
+  background: rgba(0,0,0,0.45); border: 2px solid rgba(255,255,255,0.25);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+}
+.wbtn .ico { font-size: 20px; line-height: 1; }
+.wbtn .nm { font-size: 10px; font-weight: 800; letter-spacing: 0.5px; opacity: 0.85; }
+.wbtn.active { border-color: #ffcc33; background: rgba(255, 204, 51, 0.22); }
+
+.round { position: absolute; border-radius: 50%; border: 3px solid rgba(255,255,255,0.35); }
+#fireBtn {
+  right: calc(env(safe-area-inset-right, 0px) + 18px); bottom: calc(env(safe-area-inset-bottom, 0px) + 26px);
+  width: 104px; height: 104px; font-weight: 900; font-size: 18px; letter-spacing: 1px;
+  background: radial-gradient(circle at 35% 30%, rgba(255,110,100,0.85), rgba(200,20,10,0.75));
+  box-shadow: 0 0 24px rgba(255,40,20,0.35);
+}
+#fireBtn.pressed { transform: scale(0.93); background: radial-gradient(circle at 35% 30%, rgba(255,150,120,0.95), rgba(230,30,10,0.9)); }
+.round.small { width: 56px; height: 56px; font-size: 22px; background: rgba(0,0,0,0.45); }
+#reloadBtn { right: calc(env(safe-area-inset-right, 0px) + 132px); bottom: calc(env(safe-area-inset-bottom, 0px) + 30px); }
+#scopeBtn { right: calc(env(safe-area-inset-right, 0px) + 40px); bottom: calc(env(safe-area-inset-bottom, 0px) + 144px); }
+#scopeBtn.active { border-color: #ffcc33; }
+.round.tiny {
+  width: 38px; height: 38px; font-size: 16px; background: rgba(0,0,0,0.45);
+  left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+}
+#ammo {
+  position: absolute; right: calc(env(safe-area-inset-right, 0px) + 136px); bottom: calc(env(safe-area-inset-bottom, 0px) + 96px);
+  font-weight: 900; font-size: 22px; text-shadow: 0 2px 4px #000; text-align: right;
+}
+#ammo small { font-size: 13px; opacity: 0.7; }
+#ammo.reloading { color: #ffcc33; font-size: 15px; }
+#ammo.empty { color: #ff5a4f; }
+
+/* ---------- Landscape (phones held sideways) ---------- */
+body.landscape .bar { width: min(22vw, 200px); }
+body.landscape #weapons {
+  flex-direction: row; flex-wrap: nowrap;
+  left: calc(env(safe-area-inset-left, 0px) + 12px); bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+}
+body.landscape .round.tiny { left: auto; transform: none; right: calc(env(safe-area-inset-right, 0px) + 12px); top: calc(env(safe-area-inset-top, 0px) + 44px); bottom: auto; }
+
+/* Short landscape screens: compact controls and scrollable menus. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .screen { justify-content: safe center; overflow-y: auto; gap: 8px; padding: 12px calc(env(safe-area-inset-right, 0px) + 16px) 12px calc(env(safe-area-inset-left, 0px) + 16px); }
+  h1 { font-size: clamp(30px, 9vh, 48px); }
+  h2 { font-size: clamp(36px, 14vh, 64px); }
+  .tag { margin-bottom: 4px; font-size: 14px; }
+  .hint { margin-top: 4px; font-size: 12px; }
+  .big { padding: 10px 16px; font-size: 16px; }
+  .join input { padding: 9px; font-size: 18px; }
+
+  #topbar { top: calc(env(safe-area-inset-top, 0px) + 6px); }
+  .wbtn { width: 56px; height: 46px; }
+  .wbtn .ico { font-size: 17px; }
+  #fireBtn { width: 88px; height: 88px; bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); }
+  .round.small { width: 48px; height: 48px; font-size: 19px; }
+  #reloadBtn { right: calc(env(safe-area-inset-right, 0px) + 116px); bottom: calc(env(safe-area-inset-bottom, 0px) + 16px); }
+  #scopeBtn { right: calc(env(safe-area-inset-right, 0px) + 36px); bottom: calc(env(safe-area-inset-bottom, 0px) + 112px); }
+  #ammo { right: calc(env(safe-area-inset-right, 0px) + 118px); bottom: calc(env(safe-area-inset-bottom, 0px) + 72px); font-size: 19px; }
+  #toast { top: calc(env(safe-area-inset-top, 0px) + 44px); }
+}

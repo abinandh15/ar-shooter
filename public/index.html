@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>AR Shooter</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <video id="cam" playsinline muted autoplay></video>
+  <canvas id="view"></canvas>
+
+  <div id="hud" class="hidden">
+    <div id="topbar">
+      <div class="hp me">
+        <span class="label">YOU</span>
+        <div class="bar"><div id="myHp" class="fill"></div></div>
+        <span id="myHpText" class="num">100</span>
+      </div>
+      <div id="center-top">
+        <div id="roomBadge" class="hidden"></div>
+        <div id="score" class="hidden"></div>
+      </div>
+      <div class="hp opp" id="oppWrap">
+        <span id="oppHpText" class="num">100</span>
+        <div class="bar"><div id="oppHp" class="fill"></div></div>
+        <span class="label">ENEMY</span>
+      </div>
+    </div>
+    <div id="toast"></div>
+
+    <div id="weapons"></div>
+
+    <div id="ammo"></div>
+    <button id="scopeBtn" class="round small hidden" aria-label="Scope">🔍</button>
+    <button id="reloadBtn" class="round small" aria-label="Reload">⟳</button>
+    <button id="fireBtn" class="round" aria-label="Fire">FIRE</button>
+    <button id="exitBtn" class="round tiny" aria-label="Exit">✕</button>
+  </div>
+
+  <div id="menu" class="screen">
+    <h1>AR<span>SHOOTER</span></h1>
+    <p class="tag">Point your phone. Pull the trigger. Don't get tagged.</p>
+    <button id="createBtn" class="big primary">Create 1v1 room</button>
+    <div class="join">
+      <input id="codeInput" maxlength="6" placeholder="CODE" autocapitalize="characters" autocomplete="off" spellcheck="false">
+      <button id="joinBtn" class="big">Join</button>
+    </div>
+    <button id="practiceBtn" class="big ghost">Practice (solo)</button>
+    <p id="menuMsg" class="msg"></p>
+    <p class="hint">Allow camera access when asked. Put the crosshair on a person and hit FIRE.<br>Headshots do double damage.</p>
+  </div>
+
+  <div id="loading" class="screen hidden">
+    <div class="spinner"></div>
+    <p id="loadingText">Starting camera…</p>
+  </div>
+
+  <div id="result" class="screen hidden">
+    <h2 id="resultTitle"></h2>
+    <p id="resultSub"></p>
+    <button id="rematchBtn" class="big primary">Rematch</button>
+    <button id="leaveBtn" class="big ghost">Menu</button>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
