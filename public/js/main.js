@@ -26,7 +26,8 @@ const S = {
   hp: MAX_HP, oppHp: MAX_HP, over: false,
   weapon: 'pistol', ammo: {}, reloadUntil: 0, reloadKey: null,
   lastShot: {}, firing: false, scoped: false, muzzle: null,
-  hits: 0, damage: 0, lastBeat: 0,
+  hits: 0, damage: 0, lastBeat: 0, bloom: 0,
+  blood: localStorage.getItem('blood') === 'on', // default off: smoke + sparks only
 };
 let detector = null;
 let rawPoses = [];
@@ -154,20 +155,33 @@ function tryFire(now) {
   const cx = W / 2, cy = H / 2, base = Math.min(W, H);
   const zoom = S.scoped ? w.zoom : 1;
   screenPoses = rawPoses.map((p) => p.map(toScreen(view()))); // match the current zoom
-  const spread = (S.scoped && w.scopedSpread !== undefined ? w.scopedSpread : w.spread) * base;
-  let total = 0, bestZone = null;
+  const spread = ((S.scoped && w.scopedSpread !== undefined ? w.scopedSpread : w.spread) + S.bloom) * base;
+  S.bloom = Math.min(w.bloomMax, S.bloom + w.bloom);
+  let total = 0, bestZone = null, misses = 0;
   for (let i = 0; i < w.pellets; i++) {
     const a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
     const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
     const hit = hitTest(screenPoses, x, y);
-    if (!hit) continue;
+    if (!hit) {
+      // Bullet hits whatever is behind: small dust puff + sparks (fewer for shotgun pellets).
+      if (w.pellets === 1 || misses++ < 3) fx.impact(x, y, false, w.pellets > 1 ? 0.5 : 0.7);
+      continue;
+    }
     const sizeFrac = hit.size / zoom / base; // apparent body size without scope zoom
     total += w.dmg * ZONE_MULT[hit.zone] * rangeFactor(w, sizeFrac);
     if (!bestZone || ZONE_RANK[hit.zone] > ZONE_RANK[bestZone]) bestZone = hit.zone;
-    const amount = w.pellets > 1 ? 0.45 : hit.zone === 'head' ? 1.6 : 1;
-    fx.blood(x, y, amount, Math.max(0.5, Math.min(1.6, sizeFrac * 4 * zoom)));
+    const fxSize = Math.max(0.5, Math.min(1.6, sizeFrac * 4 * zoom));
+    if (S.blood) fx.blood(x, y, w.pellets > 1 ? 0.45 : hit.zone === 'head' ? 1.6 : 1, fxSize);
+    fx.impact(x, y, true, w.pellets > 1 ? fxSize * 0.6 : fxSize);
   }
-  fx.fire(w.recoil, S.muzzle || { x: W * 0.75, y: H }, { x: cx, y: cy });
+  const muzzle = S.muzzle || { x: W * 0.75, y: H };
+  fx.fire(w.recoil, muzzle, { x: cx, y: cy });
+  if (!S.scoped) {
+    // Shell ejects from the gun's side; bolt/pump guns eject a moment later.
+    const port = { x: muzzle.x + (W - muzzle.x) * 0.35, y: muzzle.y + (H - muzzle.y) * 0.35 };
+    if (w.bigShell) setTimeout(() => fx.casing(port, true), S.weapon === 'sniper' ? 650 : 400);
+    else fx.casing(port);
+  }
 
   if (total > 0) {
     total = Math.round(total);
@@ -176,6 +190,8 @@ function tryFire(now) {
     fx.damageNumber(cx, cy, total, head);
     sfx.hit(head);
     registerHit(total, bestZone);
+  } else {
+    sfx.miss();
   }
   if (S.ammo[S.weapon] === 0) setTimeout(startReload, 250);
   updateHud();
@@ -231,7 +247,7 @@ net
     if (S.over || S.hp <= 0 || !S.running) return;
     const dmg = Math.max(0, Math.min(200, Number(m.dmg) || 0));
     S.hp = Math.max(0, S.hp - dmg);
-    fx.hurt(dmg);
+    fx.hurt(dmg, S.blood);
     sfx.hurt();
     vibrate([60, 30, 90]);
     net.send({ type: 'hp', hp: S.hp });
@@ -298,7 +314,7 @@ function drawZones() {
 
 function drawCrosshair(onTarget) {
   const cx = W / 2, cy = H / 2, w = WEAPONS[S.weapon];
-  const spread = Math.max(10, w.spread * Math.min(W, H));
+  const spread = Math.max(10, (w.spread + S.bloom) * Math.min(W, H));
   ctx.strokeStyle = onTarget ? '#ff3b30' : 'rgba(255,255,255,0.95)';
   ctx.fillStyle = ctx.strokeStyle;
   ctx.lineWidth = 2.5;
@@ -357,6 +373,7 @@ function frame(now) {
   rawPoses = detector.detect() || [];
   screenPoses = rawPoses.map((p) => p.map(toScreen(v)));
   fx.update(dt);
+  S.bloom = Math.max(0, S.bloom - dt * 0.12);
 
   if (S.reloadUntil && now >= S.reloadUntil) {
     S.ammo[S.reloadKey] = WEAPONS[S.reloadKey].mag;
@@ -385,6 +402,8 @@ function frame(now) {
     drawScope(onTarget);
   } else {
     S.muzzle = drawGun(ctx, S.weapon, W, H, fx.recoil, !!S.reloadUntil);
+    fx.drawCasings(ctx);
+    fx.drawLaser(ctx, S.muzzle, { x: W / 2, y: H / 2 }, now / 1000);
     fx.drawMuzzle(ctx, S.muzzle);
     drawCrosshair(onTarget);
   }
@@ -518,6 +537,19 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'KeyZ') toggleScope();
 });
 window.addEventListener('keyup', (e) => { if (e.code === 'Space') setFiring(false); });
+
+// Blood setting (saved on this device; only affects your own screen).
+function renderBloodBtn() {
+  const b = $('bloodBtn');
+  b.textContent = `Blood: ${S.blood ? 'On' : 'Off'}`;
+  b.classList.toggle('on', S.blood);
+}
+$('bloodBtn').addEventListener('click', () => {
+  S.blood = !S.blood;
+  localStorage.setItem('blood', S.blood ? 'on' : 'off');
+  renderBloodBtn();
+});
+renderBloodBtn();
 
 // Prefill a room code from ?room=XXXX
 const preRoom = (params.get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');

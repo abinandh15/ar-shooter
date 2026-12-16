@@ -142,3 +142,9 @@ body.landscape .round.tiny { left: auto; transform: none; right: calc(env(safe-a
   #ammo { right: calc(env(safe-area-inset-right, 0px) + 118px); bottom: calc(env(safe-area-inset-bottom, 0px) + 72px); font-size: 19px; }
   #toast { top: calc(env(safe-area-inset-top, 0px) + 44px); }
 }
+
+.toggle {
+  background: transparent; border: 1px solid rgba(255,255,255,0.25); border-radius: 999px;
+  padding: 6px 14px; font-size: 13px; font-weight: 700; opacity: 0.8;
+}
+.toggle.on { border-color: #ff3b30; color: #ff8a80; }

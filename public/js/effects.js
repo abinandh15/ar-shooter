@@ -7,6 +7,10 @@ export class Effects {
     this.splats = []; // short-lived blood blobs at impact point
     this.texts = []; // floating damage numbers
     this.screenBlood = []; // victim-side blood on the "lens"
+    this.sparks = [];
+    this.smoke = [];
+    this.flashes = [];
+    this.casings = [];
     this.muzzleT = 0;
     this.tracer = null;
     this.recoil = 0;
@@ -42,6 +46,34 @@ export class Effects {
     }
   }
 
+  /** Bullet impact: sparks + smoke puff (+ bright flash). hit = struck a person. */
+  impact(x, y, hit, size = 1) {
+    const n = hit ? 16 : 8;
+    for (let i = 0; i < n; i++) {
+      const a = rand(0, Math.PI * 2), sp = rand(150, 650) * size;
+      const life = rand(0.12, 0.35);
+      this.sparks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - rand(40, 200), life, max: life });
+    }
+    const puffs = hit ? 6 : 3;
+    for (let i = 0; i < puffs; i++) {
+      const life = rand(0.7, 1.3);
+      this.smoke.push({
+        x: x + rand(-8, 8) * size, y: y + rand(-8, 8) * size, r: rand(10, 18) * size, grow: rand(45, 85) * size,
+        vx: rand(-20, 20), vy: -rand(15, 40), life, max: life, shade: Math.round(rand(175, 225)),
+      });
+    }
+    this.flashes.push({ x, y, r: (hit ? 22 : 14) * size, life: 0.07, max: 0.07 });
+  }
+
+  /** Spent shell flying out of the gun. */
+  casing(from, big = false) {
+    const life = 0.9;
+    this.casings.push({
+      x: from.x, y: from.y, vx: rand(120, 260), vy: -rand(320, 480), rot: rand(0, Math.PI), vr: rand(-18, 18),
+      len: big ? 16 : 10, w: big ? 6 : 4, red: big, life, max: life,
+    });
+  }
+
   hitmarker(head) {
     this.hitmarkerT = 0.25;
     this.hitmarkerHead = head;
@@ -52,10 +84,10 @@ export class Effects {
   }
 
   // ---------- victim side ----------
-  hurt(dmg) {
+  hurt(dmg, blood = true) {
     this.hurtT = 0.6;
     this.shake = Math.min(20, this.shake + 6 + dmg * 0.2);
-    const count = Math.min(6, 1 + Math.round(dmg / 15));
+    const count = blood ? Math.min(6, 1 + Math.round(dmg / 15)) : 0;
     for (let i = 0; i < count; i++) {
       // Favor the screen edges so the crosshair stays usable.
       const edge = Math.random();
@@ -74,6 +106,7 @@ export class Effects {
   clearVictim() {
     this.screenBlood = [];
     this.hurtT = 0;
+    this.smoke = []; this.sparks = []; this.flashes = []; this.casings = [];
   }
 
   update(dt) {
@@ -97,6 +130,14 @@ export class Effects {
       for (const d of b.drips) d.len = Math.min(b.r * 3, d.len + d.speed * dt);
     }
     this.screenBlood = this.screenBlood.filter((b) => b.life > 0);
+    for (const p of this.sparks) { p.vy += 900 * dt; p.vx *= 0.97; p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
+    this.sparks = this.sparks.filter((p) => p.life > 0);
+    for (const m of this.smoke) { m.x += m.vx * dt; m.y += m.vy * dt; m.r += m.grow * dt; m.grow *= 0.97; m.life -= dt; }
+    this.smoke = this.smoke.filter((m) => m.life > 0);
+    for (const f of this.flashes) f.life -= dt;
+    this.flashes = this.flashes.filter((f) => f.life > 0);
+    for (const c of this.casings) { c.vy += 1500 * dt; c.x += c.vx * dt; c.y += c.vy * dt; c.rot += c.vr * dt; c.life -= dt; }
+    this.casings = this.casings.filter((c) => c.life > 0);
   }
 
   shakeOffset() {
@@ -121,6 +162,31 @@ export class Effects {
       ctx.fill();
     }
     ctx.globalAlpha = 1;
+    for (const m of this.smoke) {
+      const a = Math.pow(Math.max(0, m.life / m.max), 0.7) * 0.8;
+      const g = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, m.r);
+      g.addColorStop(0, `rgba(${m.shade},${m.shade},${m.shade},${a})`);
+      g.addColorStop(0.55, `rgba(${m.shade},${m.shade},${m.shade},${a * 0.6})`);
+      g.addColorStop(1, `rgba(${m.shade},${m.shade},${m.shade},0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalCompositeOperation = 'lighter';
+    for (const f of this.flashes) {
+      const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r);
+      g.addColorStop(0, `rgba(255,240,200,${f.life / f.max})`);
+      g.addColorStop(1, 'rgba(255,160,40,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.lineCap = 'round';
+    for (const p of this.sparks) {
+      const k = p.life / p.max;
+      ctx.strokeStyle = `rgba(255,${Math.round(170 + 80 * k)},${Math.round(60 + 120 * k)},${Math.min(1, k * 1.5)})`;
+      ctx.lineWidth = 1.5 + k;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.025, p.y - p.vy * 0.025); ctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'source-over';
     if (this.tracer) {
       const { from, to } = this.tracer;
       const g = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
@@ -151,6 +217,39 @@ export class Effects {
     // Light spill over the whole screen.
     ctx.fillStyle = 'rgba(255,200,120,0.08)';
     ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  }
+
+  /** Laser aiming sight: beam from the muzzle to the aim point, with a glowing dot. */
+  drawLaser(ctx, from, to, time) {
+    const flicker = 0.85 + 0.15 * Math.sin(time * 40);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const g = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
+    g.addColorStop(0, `rgba(255,30,30,${0.55 * flicker})`);
+    g.addColorStop(1, `rgba(255,30,30,${0.15 * flicker})`);
+    ctx.strokeStyle = g; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
+    const dot = ctx.createRadialGradient(to.x, to.y, 0, to.x, to.y, 10);
+    dot.addColorStop(0, `rgba(255,255,255,${flicker})`);
+    dot.addColorStop(0.25, `rgba(255,40,40,${flicker})`);
+    dot.addColorStop(1, 'rgba(255,0,0,0)');
+    ctx.fillStyle = dot;
+    ctx.beginPath(); ctx.arc(to.x, to.y, 10, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  drawCasings(ctx) {
+    for (const c of this.casings) {
+      ctx.save();
+      ctx.translate(c.x, c.y); ctx.rotate(c.rot);
+      ctx.globalAlpha = Math.min(1, c.life / 0.3);
+      ctx.fillStyle = c.red ? '#b3261e' : '#d4a23a';
+      ctx.fillRect(-c.len / 2, -c.w / 2, c.len, c.w);
+      ctx.fillStyle = c.red ? '#d4a23a' : '#8a6420';
+      ctx.fillRect(c.len / 2 - 3, -c.w / 2, 3, c.w);
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
   }
 
   drawHitmarker(ctx, cx, cy) {
