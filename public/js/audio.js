@@ -4,6 +4,8 @@
 const SHOT = {
   //        body length, filter start/end, sub thump, loudness, distortion, reverb send, action sound
   pistol: { len: 0.16, f0: 9000, f1: 700, thump: 150, vol: 0.95, drive: 18, verb: 0.35, action: 'slide' },
+  revolver: { len: 0.24, f0: 8000, f1: 500, thump: 110, vol: 1.0, drive: 24, verb: 0.5, action: 'hammer' },
+  rifle: { len: 0.13, f0: 10000, f1: 800, thump: 130, vol: 0.85, drive: 20, verb: 0.35, action: null },
   smg: { len: 0.09, f0: 8000, f1: 900, thump: 170, vol: 0.7, drive: 14, verb: 0.25, action: null },
   shotgun: { len: 0.42, f0: 6000, f1: 300, thump: 75, vol: 1.0, drive: 26, verb: 0.5, action: 'pump' },
   sniper: { len: 0.35, f0: 11000, f1: 400, thump: 60, vol: 1.0, drive: 30, verb: 0.7, action: 'bolt' },
@@ -128,7 +130,9 @@ export class Sfx {
     const thump = this._tone(t, s.len * 0.8, s.thump * 1.8, s.thump * 0.4, s.vol * 0.9);
     this._send(crack, s.verb); this._send(body, s.verb); this._send(thump, s.verb * 0.5);
 
-    if (s.action === 'slide') {
+    if (s.action === 'hammer') {
+      this._clack(t + 0.25, 2200, 0.3); // cylinder turns
+    } else if (s.action === 'slide') {
       this._clack(t + 0.035, 3200, 0.25);
     } else if (s.action === 'pump') {
       this._clack(t + 0.38, 1400, 0.45); this._noise(t + 0.4, 0.09, 'bandpass', 900, 0.3, { q: 2 });

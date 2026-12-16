@@ -9,10 +9,16 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>AR Shooter</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 </head>
 <body>
   <video id="cam" playsinline muted autoplay></video>
   <canvas id="view"></canvas>
+  <canvas id="gun3d" class="layer"></canvas>
+  <canvas id="overlay" class="layer"></canvas>
 
   <div id="hud" class="hidden">
     <div id="topbar">
@@ -40,6 +46,7 @@
     <button id="reloadBtn" class="round small" aria-label="Reload">⟳</button>
     <button id="fireBtn" class="round" aria-label="Fire">FIRE</button>
     <button id="exitBtn" class="round tiny" aria-label="Exit">✕</button>
+    <button id="fsBtn" class="round tiny fs" aria-label="Full screen">⛶</button>
   </div>
 
   <div id="menu" class="screen">
@@ -51,9 +58,40 @@
       <button id="joinBtn" class="big">Join</button>
     </div>
     <button id="practiceBtn" class="big ghost">Practice (solo)</button>
-    <button id="bloodBtn" class="toggle">Blood: Off</button>
+    <button id="armoryBtn" class="big ghost">Armory <small id="loadoutSummary"></small></button>
+    <div class="row">
+      <button id="bloodBtn" class="toggle">Blood: Off</button>
+      <button id="menuFsBtn" class="toggle">⛶ Full screen</button>
+    </div>
     <p id="menuMsg" class="msg"></p>
     <p class="hint">Allow camera access when asked. Put the crosshair on a person and hit FIRE.<br>Headshots do double damage.</p>
+  </div>
+
+  <div id="armory" class="screen hidden">
+    <div class="arm-head">
+      <button id="armBack" class="toggle">‹ Back</button>
+      <h3>ARMORY</h3>
+      <div class="tabs">
+        <button class="tab active" data-slot="primary">Primary</button>
+        <button class="tab" data-slot="secondary">Secondary</button>
+      </div>
+    </div>
+    <div class="arm-body">
+      <div class="arm-view">
+        <canvas id="armCanvas"></canvas>
+        <button id="armPrev" class="arrow left" aria-label="Previous gun">‹</button>
+        <button id="armNext" class="arrow right" aria-label="Next gun">›</button>
+        <div id="armLoading" class="arm-loading">Loading model…</div>
+        <div class="arm-hint">Drag to rotate</div>
+      </div>
+      <div class="arm-info">
+        <h4 id="armName"></h4>
+        <p id="armDesc"></p>
+        <div id="armStats"></div>
+        <button id="armEquip" class="big primary">Equip</button>
+        <p id="armLoadout" class="arm-loadout"></p>
+      </div>
+    </div>
   </div>
 
   <div id="loading" class="screen hidden">

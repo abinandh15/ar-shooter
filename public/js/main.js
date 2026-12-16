@@ -1,6 +1,6 @@
 import { createPoseDetector, MockDetector } from './detector.js';
 import { hitTest, poseGeometry, ZONE_MULT } from './hitTest.js';
-import { WEAPONS, WEAPON_ORDER, rangeFactor } from './weapons.js';
+import { WEAPONS, WEAPON_ORDER, PRIMARIES, SECONDARIES, rangeFactor, statBars, loadLoadout, saveLoadout } from './weapons.js';
 import { Effects } from './effects.js';
 import { Sfx } from './audio.js';
 import { drawGun } from './gun.js';
@@ -14,6 +14,18 @@ const $ = (id) => document.getElementById(id);
 const video = $('cam');
 const canvas = $('view');
 const ctx = canvas.getContext('2d');
+const overlay = $('overlay');
+const octx = overlay.getContext('2d');
+const gunCanvas = $('gun3d');
+let gun3d = null; // FirstPersonGun once three.js + models load; 2D gun until then
+let weapon3d = null; // module
+import('./weapon3d.js').then((m) => {
+  weapon3d = m;
+  m.preloadGuns();
+  gun3d = new m.FirstPersonGun(gunCanvas);
+  gun3d.resize(W, H, DPR);
+  gun3d.setWeapon(S.weapon);
+}).catch((e) => console.warn('3D guns unavailable, using 2D', e));
 const fx = new Effects();
 const sfx = new Sfx();
 const net = new Net();
@@ -24,8 +36,8 @@ const ZONE_RANK = { head: 3, torso: 2, limb: 1 };
 const S = {
   running: false, mode: null, room: null, peer: false,
   hp: MAX_HP, oppHp: MAX_HP, over: false,
-  weapon: 'pistol', ammo: {}, reloadUntil: 0, reloadKey: null,
-  lastShot: {}, firing: false, scoped: false, muzzle: null,
+  loadout: loadLoadout(), weapon: 'pistol', ammo: {}, reloadUntil: 0, reloadStart: 0, reloadKey: null, adsP: 0,
+  lastShot: {}, firing: false, scoped: false, muzzle: null, port: null,
   hits: 0, damage: 0, lastBeat: 0, bloom: 0,
   blood: localStorage.getItem('blood') === 'on', // default off: smoke + sparks only
 };
@@ -40,6 +52,8 @@ function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
   W = window.innerWidth; H = window.innerHeight;
   canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  overlay.width = canvas.width; overlay.height = canvas.height;
+  gun3d?.resize(W, H, DPR);
   document.body.classList.toggle('landscape', W > H);
 }
 // Phones (iOS especially) can report stale sizes right after rotating, so re-check a few times.
@@ -64,14 +78,19 @@ const toScreen = (v) => (lm) => ({ x: v.ox + lm.x * v.vw * v.scale, y: v.oy + lm
 
 // ---------------- HUD ----------------
 const weaponsEl = $('weapons');
-for (const key of WEAPON_ORDER) {
-  const w = WEAPONS[key];
-  const b = document.createElement('button');
-  b.className = 'wbtn'; b.dataset.w = key;
-  b.innerHTML = `<span class="ico">${w.icon}</span><span class="nm">${w.name.toUpperCase()}</span>`;
-  b.addEventListener('pointerdown', (e) => { e.preventDefault(); selectWeapon(key); });
-  weaponsEl.appendChild(b);
+/** In-game weapon buttons: the loadout's primary and secondary. */
+function renderSlots() {
+  weaponsEl.innerHTML = '';
+  [S.loadout.primary, S.loadout.secondary].forEach((key, i) => {
+    const w = WEAPONS[key];
+    const b = document.createElement('button');
+    b.className = 'wbtn'; b.dataset.w = key;
+    b.innerHTML = `<span class="key">${i + 1}</span><span class="ico">${w.icon}</span><span class="nm">${w.name.toUpperCase()}</span>`;
+    b.addEventListener('pointerdown', (e) => { e.preventDefault(); selectWeapon(key); });
+    weaponsEl.appendChild(b);
+  });
 }
+renderSlots();
 
 let toastTimer = 0;
 let resultTimer = 0;
@@ -118,6 +137,7 @@ function selectWeapon(key) {
   S.weapon = key;
   S.reloadUntil = 0;
   S.scoped = false;
+  gun3d?.setWeapon(key);
   sfx.click();
   updateHud();
 }
@@ -126,7 +146,8 @@ function startReload() {
   const w = WEAPONS[S.weapon];
   if (S.reloadUntil || S.ammo[S.weapon] === w.mag || !S.running) return;
   S.reloadKey = S.weapon;
-  S.reloadUntil = performance.now() + w.reload;
+  S.reloadStart = performance.now();
+  S.reloadUntil = S.reloadStart + w.reload;
   S.scoped = false;
   sfx.reload();
   updateHud();
@@ -175,12 +196,13 @@ function tryFire(now) {
     fx.impact(x, y, true, w.pellets > 1 ? fxSize * 0.6 : fxSize);
   }
   const muzzle = S.muzzle || { x: W * 0.75, y: H };
-  fx.fire(w.recoil, muzzle, { x: cx, y: cy });
-  if (!S.scoped) {
+  fx.fire(gun3d?.ready ? w.recoil * 0.4 : w.recoil, muzzle, { x: cx, y: cy });
+  gun3d?.fire(w);
+  if (!S.scoped && !w.noShell) {
     // Shell ejects from the gun's side; bolt/pump guns eject a moment later.
-    const port = { x: muzzle.x + (W - muzzle.x) * 0.35, y: muzzle.y + (H - muzzle.y) * 0.35 };
-    if (w.bigShell) setTimeout(() => fx.casing(port, true), S.weapon === 'sniper' ? 650 : 400);
-    else fx.casing(port);
+    const ejectAt = () => S.port || { x: muzzle.x + (W - muzzle.x) * 0.35, y: muzzle.y + (H - muzzle.y) * 0.35 };
+    if (w.bigShell) setTimeout(() => fx.casing(ejectAt(), true), S.weapon === 'sniper' ? 650 : 400);
+    else fx.casing(ejectAt());
   }
 
   if (total > 0) {
@@ -208,6 +230,7 @@ function registerHit(dmg, zone) {
 function resetRound() {
   S.hp = MAX_HP; S.oppHp = MAX_HP; S.over = false;
   for (const k of WEAPON_ORDER) S.ammo[k] = WEAPONS[k].mag;
+  S.bloom = 0;
   S.reloadUntil = 0; S.scoped = false; S.hits = 0; S.damage = 0;
   fx.clearVictim();
   clearTimeout(resultTimer);
@@ -315,51 +338,54 @@ function drawZones() {
 function drawCrosshair(onTarget) {
   const cx = W / 2, cy = H / 2, w = WEAPONS[S.weapon];
   const spread = Math.max(10, (w.spread + S.bloom) * Math.min(W, H));
-  ctx.strokeStyle = onTarget ? '#ff3b30' : 'rgba(255,255,255,0.95)';
-  ctx.fillStyle = ctx.strokeStyle;
-  ctx.lineWidth = 2.5;
-  ctx.shadowColor = 'rgba(0,0,0,0.8)'; ctx.shadowBlur = 3;
+  octx.strokeStyle = onTarget ? '#ff3b30' : 'rgba(255,255,255,0.95)';
+  octx.fillStyle = octx.strokeStyle;
+  octx.lineWidth = 2.5;
+  octx.shadowColor = 'rgba(0,0,0,0.8)'; octx.shadowBlur = 3;
   const gap = spread * 0.6 + 4, len = 12;
-  ctx.beginPath();
-  ctx.moveTo(cx - gap - len, cy); ctx.lineTo(cx - gap, cy);
-  ctx.moveTo(cx + gap, cy); ctx.lineTo(cx + gap + len, cy);
-  ctx.moveTo(cx, cy - gap - len); ctx.lineTo(cx, cy - gap);
-  ctx.moveTo(cx, cy + gap); ctx.lineTo(cx, cy + gap + len);
-  ctx.stroke();
-  if (w.pellets > 1) { ctx.beginPath(); ctx.arc(cx, cy, spread, 0, Math.PI * 2); ctx.lineWidth = 1.5; ctx.stroke(); }
-  ctx.beginPath(); ctx.arc(cx, cy, 2.5, 0, Math.PI * 2); ctx.fill();
-  ctx.shadowBlur = 0;
+  octx.beginPath();
+  octx.moveTo(cx - gap - len, cy); octx.lineTo(cx - gap, cy);
+  octx.moveTo(cx + gap, cy); octx.lineTo(cx + gap + len, cy);
+  octx.moveTo(cx, cy - gap - len); octx.lineTo(cx, cy - gap);
+  octx.moveTo(cx, cy + gap); octx.lineTo(cx, cy + gap + len);
+  octx.stroke();
+  if (w.pellets > 1) { octx.beginPath(); octx.arc(cx, cy, spread, 0, Math.PI * 2); octx.lineWidth = 1.5; octx.stroke(); }
+  octx.beginPath(); octx.arc(cx, cy, 2.5, 0, Math.PI * 2); octx.fill();
+  octx.shadowBlur = 0;
 }
 
-function drawScope(onTarget) {
+function drawScope(onTarget, alpha = 1) {
+  octx.save();
+  octx.globalAlpha = alpha;
   const cx = W / 2, cy = H / 2, r = Math.min(W, H) * 0.46;
-  ctx.fillStyle = '#000';
-  ctx.beginPath();
-  ctx.rect(0, 0, W, H);
-  ctx.arc(cx, cy, r, 0, Math.PI * 2, true);
-  ctx.fill('evenodd');
-  const g = ctx.createRadialGradient(cx, cy, r * 0.8, cx, cy, r);
+  octx.fillStyle = '#000';
+  octx.beginPath();
+  octx.rect(0, 0, W, H);
+  octx.arc(cx, cy, r, 0, Math.PI * 2, true);
+  octx.fill('evenodd');
+  const g = octx.createRadialGradient(cx, cy, r * 0.8, cx, cy, r);
   g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.85)');
-  ctx.fillStyle = g;
-  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = onTarget ? '#ff3b30' : '#111';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy);
-  ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r);
-  ctx.stroke();
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(cx - r, cy); ctx.lineTo(cx - r * 0.35, cy);
-  ctx.moveTo(cx + r * 0.35, cy); ctx.lineTo(cx + r, cy);
-  ctx.moveTo(cx, cy + r * 0.35); ctx.lineTo(cx, cy + r);
-  ctx.stroke();
+  octx.fillStyle = g;
+  octx.beginPath(); octx.arc(cx, cy, r, 0, Math.PI * 2); octx.fill();
+  octx.strokeStyle = onTarget ? '#ff3b30' : '#111';
+  octx.lineWidth = 1.5;
+  octx.beginPath();
+  octx.moveTo(cx - r, cy); octx.lineTo(cx + r, cy);
+  octx.moveTo(cx, cy - r); octx.lineTo(cx, cy + r);
+  octx.stroke();
+  octx.lineWidth = 4;
+  octx.beginPath();
+  octx.moveTo(cx - r, cy); octx.lineTo(cx - r * 0.35, cy);
+  octx.moveTo(cx + r * 0.35, cy); octx.lineTo(cx + r, cy);
+  octx.moveTo(cx, cy + r * 0.35); octx.lineTo(cx, cy + r);
+  octx.stroke();
   for (let i = 1; i <= 4; i++) {
     const d = (r * 0.3 * i) / 4;
-    ctx.fillStyle = ctx.strokeStyle;
-    ctx.fillRect(cx - d - 1.5, cy - 1.5, 3, 3); ctx.fillRect(cx + d - 1.5, cy - 1.5, 3, 3);
-    ctx.fillRect(cx - 1.5, cy + d - 1.5, 3, 3);
+    octx.fillStyle = octx.strokeStyle;
+    octx.fillRect(cx - d - 1.5, cy - 1.5, 3, 3); octx.fillRect(cx + d - 1.5, cy - 1.5, 3, 3);
+    octx.fillRect(cx - 1.5, cy + d - 1.5, 3, 3);
   }
+  octx.restore();
 }
 
 let lastT = performance.now();
@@ -398,24 +424,34 @@ function frame(now) {
   ctx.restore();
 
   const onTarget = !!hitTest(screenPoses, W / 2, H / 2);
-  if (S.scoped) {
-    drawScope(onTarget);
-  } else {
-    S.muzzle = drawGun(ctx, S.weapon, W, H, fx.recoil, !!S.reloadUntil);
-    fx.drawCasings(ctx);
-    fx.drawLaser(ctx, S.muzzle, { x: W / 2, y: H / 2 }, now / 1000);
-    fx.drawMuzzle(ctx, S.muzzle);
+  const w = WEAPONS[S.weapon];
+  S.adsP = S.scoped ? Math.min(1, S.adsP + dt / 0.18) : Math.max(0, S.adsP - dt / 0.15);
+  const reloadP = S.reloadUntil ? Math.min(1, (now - S.reloadStart) / (S.reloadUntil - S.reloadStart)) : null;
+
+  octx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  octx.clearRect(0, 0, W, H);
+  // Gun: 3D model when loaded, otherwise the 2D drawing.
+  const g3 = gun3d?.ready ? gun3d.update(dt, { weapon: w, reloadP, adsP: S.adsP, visible: S.adsP < 0.98 }) : null;
+  if (gun3d && !gun3d.ready) gun3d.update(dt, { weapon: w, reloadP, adsP: S.adsP, visible: false });
+  if (g3) { S.muzzle = g3.muzzle; S.port = g3.port; }
+  else if (S.adsP < 0.98) { S.muzzle = drawGun(octx, S.weapon, W, H, fx.recoil, !!S.reloadUntil); S.port = null; }
+
+  if (S.adsP < 0.5) {
+    fx.drawCasings(octx);
+    if (!S.reloadUntil && gun3d?.switchT !== 0) fx.drawLaser(octx, S.muzzle, { x: W / 2, y: H / 2 }, now / 1000);
+    if (!g3) fx.drawMuzzle(octx, S.muzzle);
     drawCrosshair(onTarget);
   }
-  fx.drawHitmarker(ctx, W / 2, H / 2);
-  fx.drawTexts(ctx);
-  if (S.mode === 'room') fx.drawVictim(ctx, W, H, S.hp / MAX_HP, now / 1000);
-  if (S.hp <= 0) { ctx.fillStyle = 'rgba(40,0,0,0.55)'; ctx.fillRect(0, 0, W, H); }
+  if (S.adsP > 0) drawScope(onTarget, S.adsP);
+  fx.drawHitmarker(octx, W / 2, H / 2);
+  fx.drawTexts(octx);
+  if (S.mode === 'room') fx.drawVictim(octx, W, H, S.hp / MAX_HP, now / 1000);
+  if (S.hp <= 0) { octx.fillStyle = 'rgba(40,0,0,0.55)'; octx.fillRect(0, 0, W, H); }
 }
 
 // ---------------- Start / stop ----------------
 function showScreen(id) {
-  for (const s of ['menu', 'loading', 'result']) $(s).classList.toggle('hidden', s !== id);
+  for (const s of ['menu', 'loading', 'result', 'armory']) $(s).classList.toggle('hidden', s !== id);
 }
 
 async function acquireWakeLock() {
@@ -442,7 +478,7 @@ async function startCamera() {
 
 async function start(mode, room = null, host = false) {
   sfx.unlock(); // must happen inside the tap
-  try { document.documentElement.requestFullscreen?.({ navigationUI: 'hide' })?.catch(() => {}); } catch { /* iOS */ }
+  if (!fsElement() && localStorage.getItem('autoFs') !== 'off') enterFullscreen();
   showScreen('loading');
   $('loadingText').textContent = MOCK ? 'Loading test scene…' : 'Starting camera…';
   try {
@@ -462,6 +498,9 @@ async function start(mode, room = null, host = false) {
   }
   acquireWakeLock();
   S.mode = mode; S.room = room; S.peer = false;
+  S.weapon = S.loadout.primary;
+  renderSlots();
+  gun3d?.setWeapon(S.weapon);
   resetRound();
   showScreen(null);
   $('hud').classList.remove('hidden');
@@ -478,6 +517,9 @@ function backToMenu(msg = '') {
   net.close();
   try { wakeLock?.release(); } catch { /* ignore */ }
   $('hud').classList.add('hidden');
+  octx.setTransform(1, 0, 0, 1, 0, 0);
+  octx.clearRect(0, 0, overlay.width, overlay.height);
+  gun3d?.update(0, { weapon: WEAPONS[S.weapon], reloadP: null, adsP: 0, visible: false });
   $('menuMsg').textContent = msg;
   showScreen('menu');
 }
@@ -532,7 +574,9 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 window.addEventListener('keydown', (e) => {
   if (!S.running || e.target === $('codeInput')) return;
   if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) setFiring(true); }
-  else if (/^Digit[1-4]$/.test(e.code)) selectWeapon(WEAPON_ORDER[Number(e.code.slice(5)) - 1]);
+  else if (e.code === 'Digit1') selectWeapon(S.loadout.primary);
+  else if (e.code === 'Digit2') selectWeapon(S.loadout.secondary);
+  else if (e.code === 'KeyQ') selectWeapon(S.weapon === S.loadout.primary ? S.loadout.secondary : S.loadout.primary);
   else if (e.code === 'KeyR') startReload();
   else if (e.code === 'KeyZ') toggleScope();
 });
@@ -551,9 +595,122 @@ $('bloodBtn').addEventListener('click', () => {
 });
 renderBloodBtn();
 
+// ---------------- Full screen ----------------
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+const canFullscreen = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+const isInstalledApp = () => matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone;
+
+function enterFullscreen() {
+  const el = document.documentElement;
+  const req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!req) return Promise.resolve(false);
+  try {
+    const p = req.call(el, { navigationUI: 'hide' });
+    return Promise.resolve(p).then(() => true, () => false);
+  } catch { return Promise.resolve(false); }
+}
+function exitFullscreen() {
+  const ex = document.exitFullscreen || document.webkitExitFullscreen;
+  try { ex?.call(document)?.catch?.(() => {}); } catch { /* ignore */ }
+}
+function toggleFullscreen() {
+  if (fsElement()) { exitFullscreen(); localStorage.setItem('autoFs', 'off'); return; }
+  localStorage.setItem('autoFs', 'on');
+  if (!canFullscreen) {
+    const tip = 'iPhone: tap Share → "Add to Home Screen", then open AR Shooter from the icon for full screen.';
+    if (S.running) toast(tip, 6000); else $('menuMsg').textContent = tip;
+    return;
+  }
+  enterFullscreen();
+}
+function renderFsButtons() {
+  const on = !!fsElement();
+  $('fsBtn').textContent = on ? '🗗' : '⛶';
+  $('fsBtn').setAttribute('aria-label', on ? 'Exit full screen' : 'Full screen');
+  $('menuFsBtn').textContent = on ? '🗗 Exit full screen' : '⛶ Full screen';
+  const hide = isInstalledApp();
+  $('fsBtn').classList.toggle('hidden', hide);
+  $('menuFsBtn').classList.toggle('hidden', hide);
+}
+document.addEventListener('fullscreenchange', () => { renderFsButtons(); onRotate(); });
+document.addEventListener('webkitfullscreenchange', () => { renderFsButtons(); onRotate(); });
+$('fsBtn').addEventListener('click', toggleFullscreen);
+$('menuFsBtn').addEventListener('click', toggleFullscreen);
+renderFsButtons();
+
+// ---------------- Armory (gun selection) ----------------
+let armSlot = 'primary';
+let armIndex = 0;
+let turntable = null;
+const slotList = () => (armSlot === 'primary' ? PRIMARIES : SECONDARIES);
+
+function renderLoadoutSummary() {
+  $('loadoutSummary').textContent = `· ${WEAPONS[S.loadout.primary].name} + ${WEAPONS[S.loadout.secondary].name}`;
+}
+
+function renderArmory() {
+  const key = slotList()[armIndex];
+  const w = WEAPONS[key];
+  for (const t of document.querySelectorAll('#armory .tab')) t.classList.toggle('active', t.dataset.slot === armSlot);
+  $('armName').textContent = w.name.toUpperCase();
+  $('armDesc').textContent = w.desc;
+  $('armStats').innerHTML = Object.entries(statBars(key))
+    .map(([k, v]) => `<span>${k}</span><div class="sbar"><i style="width:${Math.round(v * 100)}%"></i></div>`).join('');
+  const equipped = S.loadout[armSlot] === key;
+  $('armEquip').textContent = equipped ? 'Equipped ✓' : `Equip as ${armSlot}`;
+  $('armEquip').disabled = equipped;
+  $('armLoadout').textContent = `Loadout: ${WEAPONS[S.loadout.primary].name} (primary) + ${WEAPONS[S.loadout.secondary].name} (secondary)`;
+  if (turntable) {
+    $('armLoading').classList.remove('hidden');
+    turntable.show(key).then((ok) => {
+      $('armLoading').textContent = ok ? '' : 'Model failed to load';
+      if (ok) $('armLoading').classList.add('hidden');
+    });
+  } else {
+    $('armLoading').textContent = '3D preview unavailable';
+  }
+}
+
+async function openArmory() {
+  sfx.unlock();
+  showScreen('armory');
+  if (!weapon3d) {
+    try { weapon3d = await import('./weapon3d.js'); } catch { weapon3d = null; }
+  }
+  if (weapon3d && !turntable) turntable = new weapon3d.GunTurntable($('armCanvas'));
+  turntable?.start();
+  armIndex = Math.max(0, slotList().indexOf(S.loadout[armSlot]));
+  renderArmory();
+}
+function closeArmory() {
+  turntable?.stop();
+  renderLoadoutSummary();
+  showScreen('menu');
+}
+$('armoryBtn').addEventListener('click', openArmory);
+$('armBack').addEventListener('click', closeArmory);
+for (const t of document.querySelectorAll('#armory .tab')) {
+  t.addEventListener('click', () => {
+    armSlot = t.dataset.slot;
+    armIndex = Math.max(0, slotList().indexOf(S.loadout[armSlot]));
+    sfx.click();
+    renderArmory();
+  });
+}
+$('armPrev').addEventListener('click', () => { armIndex = (armIndex - 1 + slotList().length) % slotList().length; sfx.click(); renderArmory(); });
+$('armNext').addEventListener('click', () => { armIndex = (armIndex + 1) % slotList().length; sfx.click(); renderArmory(); });
+$('armEquip').addEventListener('click', () => {
+  S.loadout[armSlot] = slotList()[armIndex];
+  saveLoadout(S.loadout);
+  sfx.reloadDone();
+  renderSlots();
+  renderArmory();
+});
+renderLoadoutSummary();
+
 // Prefill a room code from ?room=XXXX
 const preRoom = (params.get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 if (preRoom) $('codeInput').value = preRoom;
 
 // Test hooks (desktop debugging only).
-window.__game = { S, fx, get poses() { return screenPoses; }, tryFire, selectWeapon };
+window.__game = { S, fx, get poses() { return screenPoses; }, get gun3d() { return gun3d; }, tryFire, selectWeapon, openArmory };

@@ -148,3 +148,53 @@ body.landscape .round.tiny { left: auto; transform: none; right: calc(env(safe-a
   padding: 6px 14px; font-size: 13px; font-weight: 700; opacity: 0.8;
 }
 .toggle.on { border-color: #ff3b30; color: #ff8a80; }
+
+/* ---------- 3D gun + overlay layers ---------- */
+.layer { position: fixed; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+
+/* ---------- Full screen + exit buttons (top-right) ---------- */
+#hud .round.tiny {
+  left: auto; transform: none; bottom: auto;
+  right: calc(env(safe-area-inset-right, 0px) + 12px); top: calc(env(safe-area-inset-top, 0px) + 44px);
+}
+#hud .round.tiny.fs { top: calc(env(safe-area-inset-top, 0px) + 90px); font-size: 18px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+#armoryBtn small { opacity: 0.6; font-weight: 600; font-size: 13px; margin-left: 4px; }
+
+/* ---------- In-game weapon slots ---------- */
+.wbtn { width: 78px; }
+.wbtn .key { position: absolute; top: 2px; left: 5px; font-size: 9px; opacity: 0.6; font-weight: 800; }
+.wbtn { position: relative; }
+
+/* ---------- Armory ---------- */
+#armory { justify-content: flex-start; gap: 10px; padding-top: calc(env(safe-area-inset-top, 0px) + 14px); }
+.arm-head { width: 100%; max-width: 980px; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; }
+.arm-head h3 { margin: 0; font-size: 22px; letter-spacing: 3px; font-weight: 900; }
+.tabs { display: flex; gap: 6px; }
+.tab { padding: 7px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.25); background: transparent; font-weight: 800; font-size: 13px; }
+.tab.active { background: #ff3b30; border-color: #ff6a5f; }
+.arm-body { width: 100%; max-width: 980px; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.arm-view { position: relative; flex: 1; min-height: 200px; border-radius: 18px; overflow: hidden;
+  background: radial-gradient(ellipse at center, #3b3f47 0%, #1a1c20 70%); border: 1px solid rgba(255,255,255,0.08); }
+#armCanvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+.arrow { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 64px; border-radius: 12px;
+  background: rgba(0,0,0,0.45); border: 1px solid rgba(255,255,255,0.2); font-size: 30px; font-weight: 700; }
+.arrow.left { left: 8px; } .arrow.right { right: 8px; }
+.arm-loading, .arm-hint { position: absolute; left: 0; right: 0; text-align: center; font-size: 12px; opacity: 0.6; pointer-events: none; }
+.arm-loading { top: 50%; } .arm-hint { bottom: 8px; }
+.arm-info { text-align: left; display: flex; flex-direction: column; gap: 6px; }
+.arm-info h4 { margin: 0; font-size: 26px; font-weight: 900; letter-spacing: 1px; }
+.arm-info p { margin: 0; opacity: 0.75; font-size: 14px; }
+#armStats { display: grid; grid-template-columns: auto 1fr; gap: 5px 10px; align-items: center; font-size: 12px; font-weight: 700; margin: 4px 0; }
+#armStats .sbar { height: 7px; border-radius: 4px; background: rgba(255,255,255,0.12); overflow: hidden; }
+#armStats .sbar i { display: block; height: 100%; background: linear-gradient(90deg, #ff6a5f, #ffcc33); }
+#armEquip { width: 100%; }
+#armEquip[disabled] { opacity: 0.55; background: rgba(255,255,255,0.1); border-color: rgba(255,255,255,0.2); }
+.arm-loadout { font-size: 12px !important; opacity: 0.6; }
+body.landscape .arm-body { flex-direction: row; }
+body.landscape .arm-view { flex: 1.4; }
+body.landscape .arm-info { flex: 1; justify-content: center; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .arm-info h4 { font-size: 20px; }
+  #armStats { gap: 3px 8px; }
+}
