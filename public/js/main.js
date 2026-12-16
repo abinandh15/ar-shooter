@@ -135,6 +135,7 @@ function updateHud() {
 function selectWeapon(key) {
   if (!WEAPONS[key] || key === S.weapon) return;
   S.weapon = key;
+  if (S.reloadUntil) sfx.cancelReload();
   S.reloadUntil = 0;
   S.scoped = false;
   gun3d?.setWeapon(key);
@@ -149,7 +150,7 @@ function startReload() {
   S.reloadStart = performance.now();
   S.reloadUntil = S.reloadStart + w.reload;
   S.scoped = false;
-  sfx.reload();
+  sfx.reload(S.weapon, w.reload);
   updateHud();
 }
 
@@ -163,9 +164,12 @@ function tryFire(now) {
   if (S.reloadUntil) return;
   if (now - (S.lastShot[S.weapon] || 0) < w.rate) return;
   if (S.ammo[S.weapon] <= 0) {
+    // Dry fire: hollow click, then start reloading.
     S.lastShot[S.weapon] = now;
-    sfx.click();
-    startReload();
+    sfx.dryFire(S.weapon);
+    vibrate(8);
+    const key = S.weapon;
+    setTimeout(() => { if (S.weapon === key) startReload(); }, 220);
     return;
   }
   S.lastShot[S.weapon] = now;
@@ -215,7 +219,13 @@ function tryFire(now) {
   } else {
     sfx.miss();
   }
-  if (S.ammo[S.weapon] === 0) setTimeout(startReload, 250);
+  if (S.ammo[S.weapon] === 0) {
+    // Mag empty: slide/bolt locks. Pulling the trigger again dry-fires and reloads;
+    // if the player waits, reload on its own shortly after.
+    sfx.lastRound(S.weapon);
+    const key = S.weapon;
+    setTimeout(() => { if (S.weapon === key && S.ammo[key] === 0) startReload(); }, 1100);
+  }
   updateHud();
 }
 
@@ -231,6 +241,7 @@ function resetRound() {
   S.hp = MAX_HP; S.oppHp = MAX_HP; S.over = false;
   for (const k of WEAPON_ORDER) S.ammo[k] = WEAPONS[k].mag;
   S.bloom = 0;
+  sfx.cancelReload();
   S.reloadUntil = 0; S.scoped = false; S.hits = 0; S.damage = 0;
   fx.clearVictim();
   clearTimeout(resultTimer);
@@ -404,7 +415,6 @@ function frame(now) {
   if (S.reloadUntil && now >= S.reloadUntil) {
     S.ammo[S.reloadKey] = WEAPONS[S.reloadKey].mag;
     S.reloadUntil = 0;
-    sfx.reloadDone();
     updateHud();
   }
   if (S.firing && WEAPONS[S.weapon].auto) tryFire(now);

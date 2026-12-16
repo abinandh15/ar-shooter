@@ -89,7 +89,7 @@ export class Sfx {
       ws.oversample = '2x';
       node = node.connect(ws);
     }
-    node.connect(g).connect(this.master);
+    node.connect(g).connect(this._bus || this.master);
     src.start(t, Math.random() * 0.8, len + 0.05);
     return g;
   }
@@ -101,7 +101,7 @@ export class Sfx {
     o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + len);
     const g = this.ctx.createGain();
     this._env(g, t, peak, len);
-    o.connect(g).connect(this.master);
+    o.connect(g).connect(this._bus || this.master);
     o.start(t); o.stop(t + len + 0.05);
     return g;
   }
@@ -181,18 +181,136 @@ export class Sfx {
     this._clack(this.ctx.currentTime, 2600, 0.3);
   }
 
-  reload() {
+  // ---------- Reload + empty mag ----------
+  // Small building blocks for the gun's handling sounds.
+  _magOut(t, v = 1) { this._clack(t, 1500, 0.35 * v); this._noise(t + 0.03, 0.14, 'bandpass', 900, 0.22 * v, { q: 2, freqEnd: 600 }); }
+  _magIn(t, v = 1) {
+    this._noise(t, 0.08, 'bandpass', 1100, 0.18 * v, { q: 2, freqEnd: 1800 }); // slide into the well
+    this._clack(t + 0.08, 1900, 0.5 * v); // latch
+    this._tone(t + 0.08, 0.06, 240, 120, 0.25 * v);
+  }
+  _magDrop(t) { this._noise(t, 0.05, 'bandpass', 400, 0.3, { q: 1.5 }); this._clack(t + 0.07, 1100, 0.12); }
+  _rustle(t, len = 0.18, v = 1) { this._noise(t, len, 'bandpass', 2600, 0.07 * v, { q: 0.8, attack: 0.04 }); }
+  _rack(t, v = 1) { // slide/charging handle: pull back against the spring, slam forward
+    this._noise(t, 0.09, 'bandpass', 2200, 0.25 * v, { q: 3, freqEnd: 1300 });
+    this._clack(t + 0.02, 2600, 0.35 * v);
+    this._clack(t + 0.13, 3200, 0.55 * v);
+    this._tone(t + 0.13, 0.07, 300, 140, 0.3 * v);
+  }
+  _shellIn(t) { // shotgun shell pushed into the tube
+    this._noise(t, 0.06, 'bandpass', 1300, 0.2, { q: 2, freqEnd: 900 });
+    this._clack(t + 0.06, 1700, 0.38);
+    this._tone(t + 0.06, 0.05, 420, 260, 0.12, 'triangle');
+  }
+  _brassTink(t, v = 1) { this._tone(t, 0.12, 5200 + Math.random() * 1500, 4600, 0.06 * v, 'triangle'); }
+
+  /**
+   * Full reload sequence for a gun, spread over its reload time (ms).
+   * Plays on its own bus so switching guns mid-reload can cut it off.
+   */
+  reload(key = 'pistol', durMs = 1500) {
+    if (!this.ctx) return;
+    this.cancelReload();
+    const ctx = this.ctx;
+    const bus = ctx.createGain();
+    bus.connect(this.master);
+    this.reloadBus = bus;
+    this._bus = bus;
+    const t0 = ctx.currentTime;
+    const d = durMs / 1000;
+    const at = (f) => t0 + f * d;
+    try {
+      switch (key) {
+        case 'revolver':
+          this._clack(at(0.04), 1800, 0.45); // cylinder swings out
+          this._noise(at(0.06), 0.1, 'bandpass', 1400, 0.15, { q: 3 });
+          this._noise(at(0.2), 0.06, 'bandpass', 900, 0.25, { q: 2 }); // ejector rod
+          for (let i = 0; i < 6; i++) this._brassTink(at(0.24 + i * 0.025 + Math.random() * 0.02), 1.4); // empty shells fall
+          this._rustle(at(0.42));
+          this._clack(at(0.6), 2300, 0.35); // speedloader seats
+          for (let i = 0; i < 3; i++) this._clack(at(0.63 + i * 0.03), 3000, 0.12);
+          this._clack(at(0.86), 1600, 0.55); // cylinder snaps shut
+          this._noise(at(0.87), 0.18, 'bandpass', 3500, 0.06, { q: 8 }); // ratchet spin
+          break;
+        case 'shotgun': {
+          for (let i = 0; i < 4; i++) { this._rustle(at(0.08 + i * 0.16), 0.08, 0.7); this._shellIn(at(0.14 + i * 0.16)); }
+          // pump: back, forward
+          this._noise(at(0.8), 0.1, 'bandpass', 900, 0.3, { q: 2 }); this._clack(at(0.82), 1400, 0.5);
+          this._clack(at(0.92), 1800, 0.55); this._tone(at(0.92), 0.08, 220, 110, 0.3);
+          break;
+        }
+        case 'sniper':
+          this._clack(at(0.05), 2600, 0.35); // bolt handle up
+          this._noise(at(0.09), 0.12, 'bandpass', 1700, 0.2, { q: 3, freqEnd: 1200 }); // bolt back
+          this._clack(at(0.15), 2000, 0.4);
+          this._magOut(at(0.26)); this._magDrop(at(0.38));
+          this._rustle(at(0.42));
+          this._magIn(at(0.56));
+          this._noise(at(0.78), 0.1, 'bandpass', 1300, 0.2, { q: 3, freqEnd: 1900 }); // bolt forward
+          this._clack(at(0.84), 2800, 0.45);
+          this._clack(at(0.9), 2200, 0.5); // bolt handle down: locked
+          break;
+        case 'smg':
+        case 'rifle': {
+          const big = key === 'rifle';
+          this._clack(at(0.05), 3000, 0.3); // mag release
+          this._magOut(at(0.08), big ? 1.1 : 1);
+          this._magDrop(at(0.3));
+          this._rustle(at(0.36), 0.22);
+          this._magIn(at(0.58), big ? 1.1 : 1);
+          this._clack(at(0.66), 1400, 0.25); // palm slap
+          this._rack(at(0.8), big ? 1.1 : 0.9); // charging handle
+          break;
+        }
+        default: // pistol
+          this._clack(at(0.04), 3200, 0.3); // mag release
+          this._magOut(at(0.07), 0.8);
+          this._magDrop(at(0.3));
+          this._rustle(at(0.36), 0.14);
+          this._magIn(at(0.55), 0.8);
+          this._clack(at(0.82), 3400, 0.55); // slide release snaps forward
+          this._tone(at(0.82), 0.06, 380, 180, 0.25);
+      }
+    } finally {
+      this._bus = null;
+    }
+  }
+
+  /** Stop a reload sequence that is still playing (gun switched, round reset). */
+  cancelReload() {
+    const bus = this.reloadBus;
+    if (!bus || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    bus.gain.cancelScheduledValues(t);
+    bus.gain.setValueAtTime(bus.gain.value, t);
+    bus.gain.linearRampToValueAtTime(0, t + 0.04);
+    setTimeout(() => bus.disconnect(), 200);
+    this.reloadBus = null;
+  }
+
+  /** Trigger pulled on an empty gun: hollow click of the hammer/striker, no bang. */
+  dryFire(key = 'pistol') {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    this._clack(t, 1600, 0.35); // mag out
-    this._noise(t + 0.08, 0.12, 'bandpass', 700, 0.2, { q: 2 });
+    const f = key === 'revolver' ? 1500 : key === 'shotgun' || key === 'sniper' ? 1700 : 2100;
+    this._noise(t, 0.03, 'bandpass', f, 1.6, { q: 4 });
+    this._noise(t, 0.01, 'highpass', 5000, 0.9);
+    this._tone(t, 0.05, 900, 450, 0.35, 'triangle');
+    this._noise(t + 0.05, 0.05, 'bandpass', f * 0.7, 0.4, { q: 3 }); // trigger reset
+  }
+
+  /** Last round fired: bolt/slide locks open, plus a soft warning ping. */
+  lastRound(key = 'pistol') {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime + 0.06;
+    if (key === 'pistol') this._clack(t, 2900, 0.4); // slide lock
+    else if (key === 'rifle' || key === 'smg') this._clack(t, 2400, 0.3); // bolt catch
+    this._tone(t + 0.04, 0.18, 1800, 1800, 0.12, 'sine'); // subtle ping so you know you're dry
   }
 
   reloadDone() {
     if (!this.ctx) return;
-    const t = this.ctx.currentTime;
-    this._clack(t, 2000, 0.45); // mag in
-    this._clack(t + 0.12, 3000, 0.4); // chamber
+    this._clack(this.ctx.currentTime, 2600, 0.25);
   }
 
   win() {
