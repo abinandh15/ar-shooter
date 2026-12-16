@@ -598,7 +598,8 @@ renderBloodBtn();
 // ---------------- Full screen ----------------
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
 const canFullscreen = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
-const isInstalledApp = () => matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone;
+// Decided once at load: entering browser full screen also matches (display-mode: fullscreen).
+const INSTALLED_APP = !document.fullscreenElement && (matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone === true);
 
 function enterFullscreen() {
   const el = document.documentElement;
@@ -628,7 +629,7 @@ function renderFsButtons() {
   $('fsBtn').textContent = on ? '🗗' : '⛶';
   $('fsBtn').setAttribute('aria-label', on ? 'Exit full screen' : 'Full screen');
   $('menuFsBtn').textContent = on ? '🗗 Exit full screen' : '⛶ Full screen';
-  const hide = isInstalledApp();
+  const hide = INSTALLED_APP;
   $('fsBtn').classList.toggle('hidden', hide);
   $('menuFsBtn').classList.toggle('hidden', hide);
 }
